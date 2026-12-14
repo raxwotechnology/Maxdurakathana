@@ -1,0 +1,13 @@
+{
+  "framework": "nextjs",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://maxmobile-backend.vercel.app/api/:path*"
+    },
+    {
+      "source": "/uploads/:path*",
+      "destination": "https://maxmobile-backend.vercel.app/uploads/:path*"
+    }
+  ]
+}
