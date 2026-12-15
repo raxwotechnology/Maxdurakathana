@@ -259,7 +259,7 @@ const AdminSettings = () => {
           <div className="space-y-6">
             {/* Logo */}
             <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm relative overflow-hidden">
-              <div className="absolute top-0 right-0 w-32 h-32 bg-brand-indigo/5 rounded-bl-[100px] pointer-events-none -z-10"></div>
+              <div className="absolute top-0 riht-0 w-32 h-32 bg-brand-indigo/5 rounded-bl-[100px] pointer-events-none -z-10"></div>
               <h2 className="text-lg font-bold text-slate-900 mb-6 flex items-center gap-2">Shop Branding</h2>
               <div className="flex items-center gap-6 mb-8 bg-slate-50 p-6 rounded-2xl border border-slate-100">
                 <div className="w-24 h-24 rounded-2xl border-2 border-dashed border-slate-200 flex items-center justify-center overflow-hidden bg-white shadow-sm p-1">
@@ -298,7 +298,7 @@ const AdminSettings = () => {
             <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm relative overflow-hidden">
               <div className="absolute top-0 right-0 w-32 h-32 bg-brand-indigo/5 rounded-bl-[100px] pointer-events-none -z-10"></div>
               <h2 className="text-lg font-bold text-slate-900 mb-2 flex items-center gap-2"> Landing Page Hero Products</h2>
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-6">These appear as floating badges on the homepage hero section.</p>
+              <p className="text-xs font-bold uppercase tracing-wider text-slate-500 mb-6">These appear as floating badges on the homepage hero section.</p>
               {[0, 1].map((idx) => {
                 const products = settings.heroProducts || [];
                 const prod = products[idx] || { name: '', price: '', emoji: '' };
@@ -419,7 +419,7 @@ const AdminSettings = () => {
                           [`You receive in ${settings.kokoSettlementDays ?? 15} days`, money(youGet), 'text-emerald-600'],
                         ].map(([label, value, cls]) => (
                           <div key={label} className="bg-white rounded-xl border border-pink-100 p-3">
-                            <p className="text-[0.7rem] font-bold uppercase text-slate-500 m-0">{label}</p>
+                            <p className="text-[0.7rem] font-bold upprcase text-slate-500 m-0">{label}</p>
                             <p className={`text-sm font-bold m-0 mt-1 ${cls}`}>{value}</p>
                           </div>
                         ))}
@@ -439,14 +439,6 @@ const AdminSettings = () => {
                 <p className="text-xs text-slate-500 mb-6">Percentage added to the bill when the customer pays by card (POS card machine and online PayHere). Set 0 for no extra charge.</p>
                 <div className="grid sm:grid-cols-2 gap-6">
                   <SettingsInputField label="Card Charge" value={settings.cardSurchargeRate ?? 0} onChange={(v) => handleChange('cardSurchargeRate', v)} type="number" suffix="% of bill" />
-                </div>
-              </div>
-
-              <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-900 mb-2">POS Opening Cash</h2>
-                <p className="text-xs text-slate-500 mb-6">Cash in the drawer at the start of every shift. The POS starts each day's shift with this amount and doesn't ask the cashier. Set 0 to make the cashier type it in.</p>
-                <div className="grid sm:grid-cols-2 gap-6">
-                  <SettingsInputField label="POS Opening Cash (Rs.)" value={settings.posOpeningCash ?? 25000} onChange={(v) => handleChange('posOpeningCash', v)} type="number" suffix="Rs. per shift" />
                 </div>
               </div>
 
@@ -626,7 +618,7 @@ const AdminSettings = () => {
                     {settings.receiptSettings?.showLogo !== false && (
                       <div className="grid grid-cols-2 gap-4 pt-3 border-t border-slate-200/60">
                         <div>
-                          <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1.5">Logo Alignment</label>
+                          <label className="text-xs font-bold upprcase tracking-wider text-slate-500 block mb-1.5">Logo Alignment</label>
                           <select
                             value={settings.receiptSettings?.logoAlignment || 'center'}
                             onChange={(e) => handleChange('receiptSettings', { ...settings.receiptSettings, logoAlignment: e.target.value })}
