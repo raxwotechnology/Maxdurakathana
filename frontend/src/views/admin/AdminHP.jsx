@@ -460,7 +460,7 @@ const AdminHP = ({ navItems: propNavItems }) => {
                                 {[p.accountId?.name, p.receivedBy?.name && `by ${p.receivedBy.name}`].filter(Boolean).join(' · ')}
                               </p>
                               {p.receiptNo && <p className="text-[10px] text-slate-400 font-mono">{p.receiptNo}</p>}
-                              {(p.notes || p.referenceNo) && <p className="text-[10px] italic text-slate-400">{p.notes || p.referenceNo}</p>}
+                              {(p.notes || p.referenceNo) && <p className="txt-[10px] italic text-slate-400">{p.notes || p.referenceNo}</p>}
                             </div>
                           ))}
                         </div>
@@ -537,16 +537,21 @@ const AdminHP = ({ navItems: propNavItems }) => {
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-navy/40 backdrop-blur-[2px]">
             <div className="bg-white rounded-3xl w-full max-w-3xl overflow-hidden shadow-2xl max-h-[90vh] flex flex-col">
-              <div className="p-5 border-b border-card-border flex flex-wrap justify-between items-center gap-3 bg-indigo-50/50">
-                <h3 className="text-lg font-bold text-dark-navy">HP Payment History</h3>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input type="text" value={historySearch} onChange={(e) => setHistorySearch(e.target.value)} placeholder="Search name, phone, HP code, receipt..." className="ds-input text-xs w-56" />
-                  <input type="date" value={historyDate} onChange={(e) => setHistoryDate(e.target.value)} className="ds-input text-xs" />
-                  <button onClick={() => setHistoryDate('')} className="text-xs font-bold text-slate-500 hover:text-slate-800">All dates</button>
-                  <button onClick={() => setShowHistory(false)} className="text-slate-400 hover:text-rose-500 text-sm font-bold">Close</button>
+              <div className="shrink-0 px-5 py-3 border-b border-card-border bg-indigo-50/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-4">
+                    <button onClick={() => setShowHistory(false)} className="shrink-0 h-9 px-4 mr-2 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700">← Back</button>
+                    <h3 className="text-lg font-bold text-dark-navy whitespace-nowrap">HP Payment History</h3>
+                  </div>
+                  <button onClick={() => setShowHistory(false)} aria-label="Close" className="text-slate-400 hover:text-rose-500 text-lg font-bold leading-none">✕</button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input type="text" value={historySearch} onChange={(e) => setHistorySearch(e.target.value)} placeholder="Search name, phone, HP code, receipt..." className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-card-border bg-white text-xs outline-none focus:border-indigo-400" />
+                  <input type="date" value={historyDate} onChange={(e) => setHistoryDate(e.target.value)} className="shrink-0 w-36 h-9 px-2 rounded-lg border border-card-border bg-white text-xs outline-none focus:border-indigo-400" />
+                  <button onClick={() => setHistoryDate('')} className={`shrink-0 h-9 px-3 rounded-lg text-xs font-bold border ${historyDate ? 'bg-white border-card-border text-slate-500 hover:text-slate-800' : 'bg-indigo-600 border-indigo-600 text-white'}`}>All dates</button>
                 </div>
               </div>
-              <div className="px-5 py-3 text-xs font-bold text-slate-600 border-b border-slate-100">
+              <div className="px-5 py-2 text-xs font-bold text-slate-600 border-b border-slate-100">
                 {entries.length} payment(s) · Total <span className="text-emerald-600">Rs. {total.toLocaleString()}</span>
               </div>
               <div className="overflow-y-auto p-5 space-y-2">
@@ -673,7 +678,7 @@ const AdminHP = ({ navItems: propNavItems }) => {
                         <span className="font-bold text-slate-700">Rs. {selectedHPDetails.installmentAmount.toLocaleString()}/mo ({selectedHPDetails.numberOfInstallments}x)</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-500">Total Payments Paid:</span>
+                        <span className="text-slte-500">Total Payments Paid:</span>
                         <span className="font-bold text-emerald-600">Rs. {selectedHPDetails.totalPaid.toLocaleString()}</span>
                       </div>
                       <div className="flex justify-between pt-1 border-t border-slate-200">
@@ -749,7 +754,7 @@ const AdminHP = ({ navItems: propNavItems }) => {
             </div>
             <form onSubmit={handlePay} className="p-6 space-y-4">
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100">
-                <p className="text-xs text-slate-500 font-bold uppercase tracking-wider mb-1">Customer</p>
+                <p className="text-xs txt-slate-500 font-bold uppercase tracking-wider mb-1">Customer</p>
                 <p className="text-sm font-bold text-dark-navy">{selectedHP.customer.name}</p>
                 <p className="text-xs text-slate-400">{selectedHP.customer.phone}</p>
               </div>
@@ -800,7 +805,7 @@ const AdminHP = ({ navItems: propNavItems }) => {
       {showEditModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-[2px] z-[100] flex items-center justify-center p-4 animate-fade-in" onClick={() => setShowEditModal(false)}>
           <div className="bg-white rounded-3xl border border-slate-100 shadow-2xl w-full max-w-2xl p-6 text-left max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+            <div className="flex items-center jusify-between border-b border-slate-100 pb-3 mb-4">
               <h3 className="font-bold text-slate-900 text-base flex items-center gap-2 m-0 text-amber-600">
                 <Edit size={18} /> Edit Installment Agreement & Invoice Details
               </h3>
@@ -873,7 +878,7 @@ const AdminHP = ({ navItems: propNavItems }) => {
                       type="text"
                       value={editForm.customerAddress}
                       onChange={(e) => setEditForm({ ...editForm, customerAddress: e.target.value })}
-                      className="w-full bg-white border border-slate-200 rounded-xl py-2 px-3 text-xs font-semibold text-slate-800"
+                      className="w-full bg-whte border border-slate-200 rounded-xl py-2 px-3 text-xs font-semibold text-slate-800"
                     />
                   </div>
                 </div>
