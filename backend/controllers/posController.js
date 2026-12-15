@@ -2,7 +2,7 @@ const Product = require('../models/Product');
 const Order = require('../models/Order');
 const User = require('../models/User');
 const Store = require('../models/Store');
-const PosSession = require('../models/PosSession');
+const PosSession = require('../moels/PosSession');
 const { isValidSLPhone, formatSLPhone, isValidEmail } = require('../utils/validators');
 const { sendSms, buildPosReceiptMessage, buildInstallmentInfo } = require('../utils/smsService');
 const { paymentFeeRate, paymentFee } = require('../utils/paymentFees');
@@ -31,7 +31,7 @@ const resolveStoreId = async (user) => {
 
   // Admin — use first store (they can access any)
   if (user.role === 'admin') {
-    const store = await Store.findOne({ isActive: true });
+    const store = await Store.findOne({ isAtive: true });
     return store?._id || null;
   }
 
@@ -51,40 +51,18 @@ const calcDenomsTotal = (lines = []) =>
 // @desc Get active POS session
 // @route GET /api/pos/session/active
 // @access Private/Cashier/Manager/Admin
-// Admin-set float (Settings → POS Opening Cash); 0 means cashiers type it in themselves
-// Settings saved before this field existed have none, so fall back to the 25000 default
-const getFixedOpeningCash = async () => {
-  const v = (await require('../models/Settings').findOne().lean().catch(() => null))?.posOpeningCash;
-  return Number(v ?? 25000) || 0;
-};
-
-// Fixed opening cash counts once per store per day: later shifts that day carry the same drawer, so they open with 0
-const fixedOpeningFor = async (storeId, startedAt, excludeId, fixedCash) => {
-  const dayStart = new Date(startedAt); dayStart.setHours(0, 0, 0, 0);
-  const earlier = await PosSession.exists({ storeId, _id: { $ne: excludeId }, startedAt: { $gte: dayStart, $lt: startedAt } });
-  return earlier ? 0 : fixedCash;
-};
-
+// Opening cash is removed: shifts always start at Rs. 0 and start by themselves, so the drawer balance is only the day's cash movements
 const getActiveSession = async (req, res, next) => {
   try {
     const storeId = await resolveStoreId(req.user);
     if (!storeId) { res.status(400); return next(new Error('No store found for your account')); }
-    let session = await PosSession.findOne({ storeId, cashierId: req.user._id, status: 'open' }).sort({ startedAt: -1 });
-    const fixedCash = await getFixedOpeningCash();
-    if (fixedCash > 0) {
-      if (!session) {
-        const now = new Date();
-        // upsert so two simultaneous requests can't both create a shift for the same cashier
-        session = await PosSession.findOneAndUpdate(
-          { storeId, cashierId: req.user._id, status: 'open' },
-          { $setOnInsert: { startedAt: now, openingCashAmount: await fixedOpeningFor(storeId, now, null, fixedCash), openingDenoms: [] } },
-          { upsert: true, new: true });
-      } else {
-        const want = await fixedOpeningFor(storeId, session.startedAt, session._id, fixedCash);
-        if (session.openingCashAmount !== want) { session.openingCashAmount = want; await session.save(); }
-      }
-    }
-    res.json(session && fixedCash > 0 ? { ...session.toObject(), fixedOpening: true } : session || null);
+    // upsert so two simultaneous requests can't both create a shift for the same cashier
+    const session = await PosSession.findOneAndUpdate(
+      { storeId, cashierId: req.user._id, status: 'open' },
+      { $setOnInsert: { startedAt: new Date(), openingCashAmount: 0, openingDenoms: [] } },
+      { upsert: true, new: true });
+    if (session.openingCashAmount) { session.openingCashAmount = 0; await session.save(); } // clear a float saved by the old system
+    res.json({ ...session.toObject(), fixedOpening: true });
   } catch (error) { next(error); }
 };
 
@@ -125,7 +103,7 @@ const saveDraftCount = async (req, res, next) => {
     session.draftCountedAmount = countedAmount;
     await session.save();
     res.json({ ok: true });
-  } catch (error) { next(error); }
+  } catch (error) { net(error); }
 };
 
 // @desc Start POS session (opening cash + denominations)
@@ -137,27 +115,10 @@ const startSession = async (req, res, next) => {
     if (!storeId) { res.status(400); return next(new Error('No store found for your account')); }
 
     const existing = await PosSession.findOne({ storeId, cashierId: req.user._id, status: 'open' });
-    if (existing) {
-      // The cashier re-enters the drawer cash in the shift-start popup; closing the shift can't change it
-      if (!(await getFixedOpeningCash()) && req.body.openingCashAmount !== undefined && Number(req.body.openingCashAmount) >= 0) {
-        existing.openingCashAmount = Number(req.body.openingCashAmount);
-        await existing.save();
-      }
-      return res.status(200).json(existing);
-    }
+    if (existing) return res.status(200).json(existing);
 
-    const openingDenoms = Array.isArray(req.body.openingDenoms) ? req.body.openingDenoms : [];
-    for (const l of openingDenoms) {
-      if (!ALLOWED_DENOMS_LKR.includes(Number(l.denom))) { res.status(400); return next(new Error('Invalid denomination')); }
-      if (Number(l.qty) < 0) { res.status(400); return next(new Error('Invalid denomination qty')); }
-    }
-    const fixedCash = await getFixedOpeningCash();
-    if (!fixedCash && req.body.openingCashAmount === undefined && !openingDenoms.length) {
-      res.status(400); return next(new Error('Opening cash must be entered to start a shift'));
-    }
-    const openingCashAmount = fixedCash ? await fixedOpeningFor(storeId, new Date(), null, fixedCash) : req.body.openingCashAmount !== undefined
-      ? Number(req.body.openingCashAmount || 0)
-      : calcDenomsTotal(openingDenoms);
+    const openingDenoms = [];
+    const openingCashAmount = 0;
 
     const session = await PosSession.create({
       storeId,
@@ -229,11 +190,7 @@ const endSession = async (req, res, next) => {
       }
     }
 
-    // Opening cash is locked once entered at shift start; closing can't change it
-    // (only a session that never got one accepts a value here)
-    if (!session.openingCashAmount && Number(req.body.openingCashAmount) > 0) {
-      session.openingCashAmount = Number(req.body.openingCashAmount);
-    }
+    session.openingCashAmount = 0;
 
     const closingDenoms = Array.isArray(req.body.closingDenoms) ? req.body.closingDenoms : [];
     for (const l of closingDenoms) {
