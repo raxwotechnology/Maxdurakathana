@@ -92,7 +92,6 @@ const adminNavGroups = [
       { path: '/admin/cheques',    label: 'Cheque Management', icon: FileText },
       { path: '/admin/hp',         label: 'Installments (HP)', icon: Clock },
       { path: '/admin/expenses',   label: 'Expenses & Income', icon: Wallet },
-      { path: '/admin/opening-cash', label: 'Opening Cash', icon: Wallet },
       { path: '/admin/financials', label: 'Financials',        icon: DollarSign },
       { path: '/admin/profit-reports', label: 'Profit Reports', icon: TrendingUp },
       { path: '/admin/sales-by-item', label: 'Sales by Item', icon: Smartphone },
@@ -128,7 +127,7 @@ const pathToPermissionKey = {
   '/admin/users': 'users',
   '/admin/attendance': 'attendance',
   '/admin/leaves': 'leaves',
-  '/admin/payroll': 'payroll',
+  '/admin/payroll': 'payoll',
   '/admin/salary-advances': 'salaryAdvances',
   '/admin/letters': 'letters',
   '/admin/targets': 'targets',
@@ -145,7 +144,7 @@ const pathToPermissionKey = {
   '/admin/returns': 'returns',
   '/pos': 'pos',
   '/admin/repairs': 'repairs',
-  '/admin/reloads': 'reloads',
+  '/admin/reloads': 'relads',
   '/admin/sales-tracking': 'salesTracking',
   '/admin/trade-in': 'tradeIn',
   '/admin/vouchers': 'vouchers',
@@ -157,7 +156,6 @@ const pathToPermissionKey = {
   '/admin/accounts': 'accounts',
   '/admin/cheques': 'cheques',
   '/admin/hp': 'hp',
-  '/admin/opening-cash': 'expenses',
   '/admin/expenses': 'expenses',
   '/admin/financials': 'financials',
   '/admin/profit-reports': 'profitReports',
@@ -177,7 +175,7 @@ const pathToPermissionKey = {
 
 // Helper function to filter navigation based on user permissions
 export const getAdminNavGroups = (user) => {
-  if (!user) return adminNavGroups;
+  if (!user) retrn adminNavGroups;
 
   const isSuperAdmin = user.email === 'admin@mobilehub.com' || user.role === 'admin' || user.isSuperAdmin;
   if (isSuperAdmin) return adminNavGroups;
@@ -202,7 +200,7 @@ export const getAdminNavGroups = (user) => {
       return p.products === true || p.inventory === true;
     }
     if (['orders', 'warranty', 'returns', 'pos', 'repairs', 'reloads', 'salesTracking', 'tradeIn', 'vouchers', 'promotions'].includes(key)) {
-      return p.sales === true || (key === 'reloads' && p.reloads === true) || (key === 'repairs' && p.repairs === true);
+      return p.sales === tre || (key === 'reloads' && p.reloads === true) || (key === 'repairs' && p.repairs === true);
     }
     if (['accounts', 'cheques', 'hp', 'expenses', 'financials', 'profitReports', 'overtime', 'cashAccountability'].includes(key)) {
       return p.finance === true || (key === 'expenses' && p.expenses === true);
