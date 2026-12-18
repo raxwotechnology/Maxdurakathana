@@ -844,10 +844,6 @@ const POSScreen = () => {
   };
 
   const handleEndSession = async (overrideOptions = {}) => {
-    if (!posSession?.openingCashAmount) {
-      toast.error("Enter the opening cash (shift start) before settling");
-      return;
-    }
     try {
       setSettlingSession(true);
       const closingDenoms = denomsToLines(sessionForm.closing);
@@ -2256,7 +2252,6 @@ const POSScreen = () => {
 
           <div class="divider"></div>
           <div class="row bold"><span>CASH DRAWER RECONCILIATION</span></div>
-          <div class="row"><span>Opening Cash Float:</span><span>Rs. ${openingFloat.toLocaleString("en-LK", { minimumFractionDigits: 2 })}</span></div>
           <div class="row"><span>(+) Cash Sales In:</span><span>Rs. ${cashSales.toLocaleString("en-LK", { minimumFractionDigits: 2 })}</span></div>
           <div class="row"><span>(+) HP Cash In:</span><span>Rs. ${hpCashIncome.toLocaleString("en-LK", { minimumFractionDigits: 2 })}</span></div>
           <div class="row"><span>(+) Reload Cash In:</span><span>Rs. ${reloadIncome.toLocaleString("en-LK", { minimumFractionDigits: 2 })}</span></div>
@@ -4835,6 +4830,14 @@ const POSScreen = () => {
               >
                 {/* Mobile / Small screen quick access tools */}
                 <div className="lg:hidden flex flex-col gap-1 pb-1 mb-1 border-b border-slate-100">
+                  <div className="px-2 py-1 text-xs text-slate-600 font-semibold">
+                    <div>{user?.assignedStoreName || "Store"}</div>
+                    <div style={{ color: posSession ? "#047857" : "#dc2626" }}>
+                      {posSession
+                        ? `Shift Active • ${new Date(posSession.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                        : "Shift Closed"}
+                    </div>
+                  </div>
                   <button
                     onClick={() => {
                       setShowToolsDropdown(false);
@@ -4886,6 +4889,26 @@ const POSScreen = () => {
                   >
                     <DollarSign size={15} style={{ color: "#64748b" }} />
                     <span>Daily Balance Sheet</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowToolsDropdown(false);
+                      handleSwitchCashier();
+                    }}
+                    className="dropdown-menu-item"
+                  >
+                    <Users size={15} style={{ color: "#64748b" }} />
+                    <span>Switch Cashier ({user?.name || "User"})</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowToolsDropdown(false);
+                      navigate("/shop");
+                    }}
+                    className="dropdown-menu-item"
+                  >
+                    <ExternalLink size={15} style={{ color: "#0d9488" }} />
+                    <span>Web Store</span>
                   </button>
                 </div>
 
@@ -6598,32 +6621,6 @@ const POSScreen = () => {
                           fontSize: "13px",
                         }}
                       >
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            padding: "8px 12px",
-                            background: "#0f172a",
-                            borderRadius: "10px",
-                          }}
-                        >
-                          <span style={{ color: "#94a3b8" }}>
-                            Opening Cash / Float:
-                          </span>
-                          <span
-                            style={{
-                              fontWeight: "bold",
-                              color: "#ffffff",
-                              fontFamily: "monospace",
-                            }}
-                          >
-                            Rs.{" "}
-                            {openingFloat.toLocaleString("en-LK", {
-                              minimumFractionDigits: 2,
-                            })}
-                          </span>
-                        </div>
-
                         <div
                           style={{
                             display: "flex",
@@ -8560,7 +8557,6 @@ const POSScreen = () => {
                         }}
                       >
                         {[
-                          ["Opening Cash (float)", openingFloat, "+", openingFloat > 0 ? "#fbbf24" : "#f87171"],
                           ["Counter Cash Sales (after discounts)", cashSales, "+", "#e5e7eb"],
                           ["HP Installment Cash", hpCashIncome, "+", "#e5e7eb"],
                           ["Reload & Scratch Cards", reloadIncome, "+", "#e5e7eb"],
@@ -8602,11 +8598,6 @@ const POSScreen = () => {
                         {recordedExpected !== null && Math.abs(recordedExpected - expectedDrawer) > 0.01 && (
                           <span style={{ gridColumn: "1 / -1", color: "#fbbf24", fontSize: "11px" }}>
                             Figures above are as recorded at close. Recalculated from today's data: Rs. {money(expectedDrawer)}.
-                          </span>
-                        )}
-                        {openingFloat <= 0 && (
-                          <span style={{ gridColumn: "1 / -1", color: "#f87171", fontSize: "11px" }}>
-                            No opening cash recorded for this date.
                           </span>
                         )}
                       </div>
@@ -14774,7 +14765,7 @@ const POSScreen = () => {
                 </div>
               </div>
               <div
-                style={{ display: "flex", alignItems: "center", gap: "14px" }}
+                stye={{ display: "flex", alignItems: "center", gap: "14px" }}
               >
                 <div
                   style={{
@@ -15514,7 +15505,7 @@ const POSScreen = () => {
                             placeholder="NIC (e.g., 991234567V)"
                             className="pos-input"
                             style={{
-                              fontSize: "12px",
+                              fontize: "12px",
                               background: "#fff",
                               color: "#1e293b",
                             }}
@@ -15653,7 +15644,7 @@ const POSScreen = () => {
                             onChange={(e) => {
                               pos.setHirePurchaseData({
                                 ...pos.hirePurchaseData,
-                                downPaymentMethod: e.target.value,
+                                downPaymentMetod: e.target.value,
                                 downPaymentAccountId:
                                   e.target.value === "cash"
                                     ? ""
@@ -15778,7 +15769,7 @@ const POSScreen = () => {
                               const netTotal = grandTotal + interest;
                               const bal = netTotal - dp;
                               pos.setHirePurchaseData({
-                                ...pos.hirePurchaseData,
+                                ...pos.hirePrchaseData,
                                 numberOfInstallments: ni,
                                 installmentAmount: ni > 0 ? bal / ni : bal,
                               });
@@ -16225,9 +16216,9 @@ const POSScreen = () => {
                               color: "#1e293b",
                             }}
                           >
-                            <option value="">Select Account</option>
+                            <option vaue="">Select Account</option>
                             {accounts.map((a) => (
-                              <option key={a._id} value={a._id}>
+                              <option ky={a._id} value={a._id}>
                                 {a.name}
                               </option>
                             ))}
