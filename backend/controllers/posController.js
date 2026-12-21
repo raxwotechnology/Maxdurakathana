@@ -2,7 +2,7 @@ const Product = require('../models/Product');
 const Order = require('../models/Order');
 const User = require('../models/User');
 const Store = require('../models/Store');
-const PosSession = require('../moels/PosSession');
+const PosSession = require('../models/PosSession');
 const { isValidSLPhone, formatSLPhone, isValidEmail } = require('../utils/validators');
 const { sendSms, buildPosReceiptMessage, buildInstallmentInfo } = require('../utils/smsService');
 const { paymentFeeRate, paymentFee } = require('../utils/paymentFees');
@@ -10,6 +10,7 @@ const { buildKokoSchedule } = require('../utils/koko');
 const { sendEmail, posReceiptEmail } = require('../utils/emailService');
 const Quotation = require('../models/Quotation');
 const Transaction = require('../models/Transaction');
+const { dayRange, businessDateOf } = require('../utils/businessDate');
 const HirePurchase = require('../models/HirePurchase');
 
 
@@ -31,7 +32,7 @@ const resolveStoreId = async (user) => {
 
   // Admin — use first store (they can access any)
   if (user.role === 'admin') {
-    const store = await Store.findOne({ isAtive: true });
+    const store = await Store.findOne({ isActive: true });
     return store?._id || null;
   }
 
@@ -51,7 +52,7 @@ const calcDenomsTotal = (lines = []) =>
 // @desc Get active POS session
 // @route GET /api/pos/session/active
 // @access Private/Cashier/Manager/Admin
-// Opening cash is removed: shifts always start at Rs. 0 and start by themselves, so the drawer balance is only the day's cash movements
+// Shifts start at Rs. 0 by themselves; they only attribute sales to a cashier. Cash reconciliation is the daily Balance module.
 const getActiveSession = async (req, res, next) => {
   try {
     const storeId = await resolveStoreId(req.user);
@@ -64,46 +65,6 @@ const getActiveSession = async (req, res, next) => {
     if (session.openingCashAmount) { session.openingCashAmount = 0; await session.save(); } // clear a float saved by the old system
     res.json({ ...session.toObject(), fixedOpening: true });
   } catch (error) { next(error); }
-};
-
-// @desc Daily opening cash per shift, newest first (admin/manager)
-// @route GET /api/pos/sessions?limit=60
-const listSessions = async (req, res, next) => {
-  try {
-    const limit = Math.min(Number(req.query.limit) || 60, 365);
-    const q = {};
-    // ?from=YYYY-MM-DD&to=YYYY-MM-DD (inclusive) for the cash short/over range view
-    const d = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? new Date(v + 'T00:00:00') : null);
-    const from = d(req.query.from), to = d(req.query.to);
-    if (from || to) {
-      q.startedAt = {};
-      if (from) q.startedAt.$gte = from;
-      if (to) { to.setDate(to.getDate() + 1); q.startedAt.$lt = to; }
-    }
-    const sessions = await PosSession.find(q).sort({ startedAt: -1 }).limit(limit)
-      .populate('cashierId', 'name').select('startedAt status openingCashAmount cashierId variance expectedCash closingCashCountedAmount draftExpectedCash draftCountedAmount').lean();
-    res.json(sessions);
-  } catch (error) { next(error); }
-};
-
-// @desc Save the drawer count typed on a still-open shift (draft; closing overwrites nothing)
-// @route PUT /api/pos/sessions/:id/draft-count
-const saveDraftCount = async (req, res, next) => {
-  try {
-    const expectedCash = Number(req.body.expectedCash);
-    const countedAmount = Number(req.body.countedAmount);
-    if (!Number.isFinite(expectedCash) || !Number.isFinite(countedAmount) || countedAmount < 0) {
-      res.status(400); return next(new Error('Invalid count'));
-    }
-    const session = await PosSession.findById(req.params.id);
-    if (!session || session.status !== 'open') { res.status(404); return next(new Error('Open session not found')); }
-    const isMgr = req.user.role === 'admin' || req.user.role === 'manager';
-    if (!isMgr && String(session.cashierId) !== String(req.user._id)) { res.status(403); return next(new Error('Not your session')); }
-    session.draftExpectedCash = expectedCash;
-    session.draftCountedAmount = countedAmount;
-    await session.save();
-    res.json({ ok: true });
-  } catch (error) { net(error); }
 };
 
 // @desc Start POS session (opening cash + denominations)
@@ -130,252 +91,6 @@ const startSession = async (req, res, next) => {
     });
 
     res.status(201).json(session);
-  } catch (error) { next(error); }
-};
-
-// @desc End POS session (closing cash count + reconciliation)
-// @route POST /api/pos/session/end
-// @access Private/Cashier/Manager/Admin
-const endSession = async (req, res, next) => {
-  try {
-    const storeId = await resolveStoreId(req.user);
-    if (!storeId) { res.status(400); return next(new Error('No store found for your account')); }
-
-    const isOverride = req.body.override === true || req.body.override === 'true';
-
-    let session = await PosSession.findOne({ storeId, cashierId: req.user._id, status: 'open' });
-    if (!session) {
-      session = await PosSession.findOne({ storeId, status: 'open' });
-    }
-
-    if (!session) {
-      // No open session — the shift may already be closed for today. Check
-      // before silently minting a second, disconnected closed record for the
-      // same day (that used to happen here and left duplicate settlements).
-      const todayStart = new Date(new Date().setHours(0, 0, 0, 0));
-      const todayEnd = new Date(new Date().setHours(23, 59, 59, 999));
-      const alreadyClosed = await PosSession.findOne({
-        storeId,
-        status: 'closed',
-        endedAt: { $gte: todayStart, $lte: todayEnd }
-      }).sort({ endedAt: -1 });
-
-      if (alreadyClosed && !isOverride) {
-        res.status(409);
-        return next(new Error('This shift has already been closed and settled for today. A manager or admin must confirm an override to correct it.'));
-      }
-
-      if (alreadyClosed && isOverride) {
-        if (req.user.role !== 'manager' && req.user.role !== 'admin') {
-          res.status(403);
-          return next(new Error('Only a manager or admin can correct an already-closed shift.'));
-        }
-        const reason = (req.body.correctionReason || '').trim();
-        if (!reason) {
-          res.status(400);
-          return next(new Error('A reason is required to correct an already-closed shift.'));
-        }
-        session = alreadyClosed;
-        session.$locals.isCorrection = true;
-        session.$locals.correctionReason = reason;
-      } else {
-        // Never explicitly opened today — settle from a fresh Rs. 0 float.
-        session = new PosSession({
-          storeId,
-          cashierId: req.user._id,
-          openingCashAmount: 0,
-          startedAt: new Date(new Date().setHours(0, 0, 0, 0)),
-          status: 'open'
-        });
-      }
-    }
-
-    session.openingCashAmount = 0;
-
-    const closingDenoms = Array.isArray(req.body.closingDenoms) ? req.body.closingDenoms : [];
-    for (const l of closingDenoms) {
-      if (!ALLOWED_DENOMS_LKR.includes(Number(l.denom))) { res.status(400); return next(new Error('Invalid denomination')); }
-      if (Number(l.qty) < 0) { res.status(400); return next(new Error('Invalid denomination qty')); }
-    }
-
-    const closingCashCountedAmount = req.body.closingCashCountedAmount !== undefined
-      ? Number(req.body.closingCashCountedAmount || 0)
-      : calcDenomsTotal(closingDenoms);
-
-    const sessionStart = session.startedAt || new Date(new Date().setHours(0, 0, 0, 0));
-    const sessionEnd = new Date();
-
-    const orders = await Order.find({
-      $or: [
-        { posSessionId: session._id, isPosOrder: true },
-        { createdAt: { $gte: sessionStart, $lte: sessionEnd }, isPosOrder: true }
-      ]
-    });
-
-    let cashSales = 0;
-    let nonCashSales = 0;
-    orders.forEach((o) => {
-      if (o.payments && o.payments.length > 0) {
-        o.payments.forEach((p) => {
-          if (p.method === 'cash') cashSales += (p.amount || 0);
-          else nonCashSales += (p.amount || 0);
-        });
-      } else {
-        if (o.paymentMethod === 'cash') cashSales += (o.totalAmount || 0);
-        else nonCashSales += (o.totalAmount || 0);
-      }
-    });
-
-    // Query HP Installments in session
-    let hpCashIncome = 0;
-    try {
-      const HirePurchase = require('../models/HirePurchase');
-      const hpRecords = await HirePurchase.find({
-        ...(session.storeId ? { storeId: session.storeId } : {}),
-        'payments.date': { $gte: sessionStart, $lte: sessionEnd }
-      }).lean();
-      hpRecords.forEach(rec => {
-        (rec.payments || []).forEach(p => {
-          const pDate = new Date(p.date);
-          if (pDate >= sessionStart && pDate <= sessionEnd) {
-            if (!p.paymentMethod || p.paymentMethod.toLowerCase() === 'cash') {
-              hpCashIncome += Number(p.amount || 0);
-            }
-          }
-        });
-      });
-    } catch { /* ignore */ }
-
-    // Query Reloads in session (cash-settled only — Credit reloads haven't
-    // put cash in the drawer yet, and 'Failed' reloads never sold anything)
-    let reloadIncome = 0;
-    try {
-      const Reload = require('../models/Reload');
-      const reloads = await Reload.find({
-        createdAt: { $gte: sessionStart, $lte: sessionEnd },
-        status: { $ne: 'Failed' },
-        paymentMethod: { $ne: 'Credit' }
-      }).lean();
-      reloadIncome = reloads.reduce((sum, r) => sum + (r.amount || 0), 0);
-    } catch { /* ignore */ }
-
-    // Query Petty Cash / Expenses in session
-    let expenseCost = 0;
-    let cashInOther = 0;
-    try {
-      const Expense = require('../models/Expense');
-      const expenses = await Expense.find({
-        storeId: session.storeId,
-        status: { $ne: 'Cancelled' },
-        $or: [
-          { createdAt: { $gte: sessionStart, $lte: sessionEnd } },
-          { date: { $gte: sessionStart, $lte: sessionEnd } }
-        ]
-      }).lean();
-      // Same split as getPosOrders: only Expense-type entries count as cash OUT;
-      // Income-type entries (Counter Cash Ledger "Money IN") add cash back in —
-      // but only the ones actually collected in cash count toward the physical
-      // drawer; a credit settlement paid by bank/card never touches it.
-      expenseCost = expenses
-        .filter((ex) => ex.type !== 'Income')
-        .reduce((sum, ex) => sum + (ex.amount || 0), 0);
-      cashInOther = expenses
-        .filter((ex) => ex.type === 'Income' && (!ex.paymentMethod || ex.paymentMethod === 'Cash'))
-        .reduce((sum, ex) => sum + (ex.amount || 0), 0);
-    } catch { /* ignore */ }
-
-    const totalSales = orders.reduce((s, o) => s + (o.totalAmount || 0), 0);
-    const totalItemsSold = orders.reduce((s, o) => s + (o.items || []).reduce((x, it) => x + (it.quantity || 0), 0), 0);
-
-    const expectedCash = Number(session.openingCashAmount || 0) + Number(cashSales || 0) + Number(hpCashIncome || 0) + Number(reloadIncome || 0) + Number(cashInOther || 0) - Number(expenseCost || 0);
-    const variance = Number(closingCashCountedAmount || 0) - expectedCash;
-
-    if (session.$locals.isCorrection) {
-      // Append-only: preserve what the prior close said before overwriting it.
-      session.corrections.push({
-        previousClosingCashCountedAmount: session.closingCashCountedAmount,
-        previousVariance: session.variance,
-        previousVarianceNote: session.varianceNote,
-        newClosingCashCountedAmount: Number(closingCashCountedAmount.toFixed(2)),
-        newVariance: Number(variance.toFixed(2)),
-        reason: session.$locals.correctionReason,
-        correctedBy: req.user._id,
-        correctedAt: new Date(),
-      });
-    }
-
-    session.closingDenoms = closingDenoms;
-    session.closingCashCountedAmount = Number(closingCashCountedAmount.toFixed(2));
-    session.expectedCash = Number(expectedCash.toFixed(2));
-    session.expectedNonCash = Number(nonCashSales.toFixed(2));
-    session.totalSales = Number(totalSales.toFixed(2));
-    session.totalItemsSold = totalItemsSold;
-    session.variance = Number(variance.toFixed(2));
-    session.varianceFlagged = Math.abs(session.variance) > 0.01;
-    session.varianceNote = req.body.notes || req.body.varianceNote || session.varianceNote;
-    session.status = 'closed';
-    session.closedBy = req.user._id;
-    if (!session.$locals.isCorrection) session.endedAt = sessionEnd;
-
-    await session.save();
-
-    // Best-effort: mirror a non-zero variance into the Cashier Cash
-    // Accountability ledger, keyed by this session so it's never recomputed
-    // independently of the settlement figures above. A failure here must not
-    // block the shift-close response.
-    try {
-      const CashierShortage = require('../models/CashierShortage');
-      const existing = await CashierShortage.findOne({ sourceSessionId: session._id });
-      const isNonZero = Math.abs(session.variance) > 0.01;
-
-      if (existing) {
-        existing.correctionHistory.push({
-          previousVariance: existing.variance,
-          newVariance: session.variance,
-          correctedAt: new Date(),
-        });
-        existing.expectedCash = session.expectedCash;
-        existing.countedCash = session.closingCashCountedAmount;
-        existing.variance = session.variance;
-        existing.type = session.variance < 0 ? 'short' : 'over';
-        existing.varianceNote = session.varianceNote;
-        existing.date = session.endedAt || existing.date;
-        await existing.save();
-      } else if (isNonZero) {
-        await CashierShortage.create({
-          storeId: session.storeId,
-          sourceSessionId: session._id,
-          cashierId: session.cashierId,
-          date: session.endedAt || new Date(),
-          expectedCash: session.expectedCash,
-          countedCash: session.closingCashCountedAmount,
-          variance: session.variance,
-          type: session.variance < 0 ? 'short' : 'over',
-          varianceNote: session.varianceNote,
-          createdBy: req.user._id,
-        });
-      }
-    } catch (e) {
-      console.error('Failed to sync CashierShortage ledger for session', session._id, e);
-    }
-
-    res.json({
-      ...session.toObject(),
-      breakdown: {
-        openingFloat: Number(session.openingCashAmount || 0),
-        cashSales,
-        hpCashIncome,
-        reloadIncome,
-        expenseCost,
-        cashInOther,
-        expectedCash,
-        actualCount: closingCashCountedAmount,
-        variance,
-        isBalanced: Math.abs(variance) <= 0.01,
-        isArrears: variance < -0.01,
-        isExcess: variance > 0.01
-      }
-    });
   } catch (error) { next(error); }
 };
 
@@ -1078,486 +793,53 @@ const posCheckout = async (req, res, next) => {
 };
 
 
-// @desc Get POS orders for today's shift
+// @desc Get POS orders (order list / invoice search / shift sales summary). Cash reconciliation lives in the Balance module.
 // @route GET /api/pos/orders
-// @access Private/Cashier
+// @access Private/Cashier/Manager/Admin
 const getPosOrders = async (req, res, next) => {
   try {
-    let startOfDay, endOfDay;
-    if (req.query.date) {
-      const parts = req.query.date.split(/[-/]/);
-      if (parts.length === 3) {
-        startOfDay = new Date(Date.UTC(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]), 0, 0, 0, 0));
-        endOfDay = new Date(Date.UTC(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]), 23, 59, 59, 999));
-      } else {
-        startOfDay = new Date(req.query.date);
-        startOfDay.setHours(0, 0, 0, 0);
-        endOfDay = new Date(req.query.date);
-        endOfDay.setHours(23, 59, 59, 999);
-      }
-    } else {
-      startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-      endOfDay = new Date();
-      endOfDay.setHours(23, 59, 59, 999);
-    }
-
     const orderFilter = { isPosOrder: true };
-
-    if (req.query.date) {
-      orderFilter.createdAt = { $gte: startOfDay, $lte: endOfDay };
-    } else if (req.query.all !== 'true' && !req.query.search) {
-      orderFilter.createdAt = { $gte: startOfDay, $lte: endOfDay };
+    if (req.query.date || (req.query.all !== 'true' && !req.query.search)) {
+      const { start, end } = dayRange(req.query.date || businessDateOf());
+      orderFilter.createdAt = { $gte: start, $lt: end };
     }
-
     if (req.query.search && req.query.search.trim()) {
-      const q = req.query.search.trim();
-      const searchRegex = new RegExp(q, 'i');
+      const searchRegex = new RegExp(req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       orderFilter.$or = [
-        { invoiceNumber: searchRegex },
-        { invoiceCode: searchRegex },
-        { orderId: searchRegex },
-        { 'customer.name': searchRegex },
-        { 'customer.phone': searchRegex },
-        { 'items.imei': searchRegex },
-        { 'items.serialNumber': searchRegex },
+        { invoiceNumber: searchRegex }, { invoiceCode: searchRegex }, { orderId: searchRegex },
+        { 'customer.name': searchRegex }, { 'customer.phone': searchRegex },
+        { 'items.imei': searchRegex }, { 'items.serialNumber': searchRegex },
       ];
     }
-
-    let targetStoreId = null;
     if (req.user.role === 'cashier') {
       const cashierStore = req.user.assignedStore || req.user.assignedStoreId || req.user.storeId;
-      targetStoreId = cashierStore || null;
-      const roleFilter = [
-        { cashierId: req.user._id },
-        cashierStore ? { storeId: cashierStore } : null
-      ].filter(Boolean);
-      if (orderFilter.$or) {
-        orderFilter.$and = [
-          { $or: orderFilter.$or },
-          { $or: roleFilter }
-        ];
-        delete orderFilter.$or;
-      } else {
-        orderFilter.$or = roleFilter;
-      }
+      const roleFilter = [{ cashierId: req.user._id }, cashierStore ? { storeId: cashierStore } : null].filter(Boolean);
+      if (orderFilter.$or) { orderFilter.$and = [{ $or: orderFilter.$or }, { $or: roleFilter }]; delete orderFilter.$or; }
+      else orderFilter.$or = roleFilter;
     } else if (req.user.role === 'manager') {
       const storeId = await resolveStoreId(req.user);
       if (storeId) orderFilter.storeId = storeId;
-      targetStoreId = storeId || null;
     }
-    // Admins see all stores (orderFilter is left unscoped above), so targetStoreId
-    // stays null here to keep the expense/petty-cash query consistent with that.
 
-    const filterStoreId = orderFilter.storeId
-      || (req.user.role === 'cashier' ? (req.user.assignedStore || req.user.assignedStoreId || req.user.storeId) : null);
+    const orders = await Order.find(orderFilter).sort({ createdAt: -1 }).populate('storeId', 'name').lean();
 
-    const orders = await Order.find(orderFilter)
-      .sort({ createdAt: -1 })
-      .populate('storeId', 'name')
-      .lean();
-
-    const productIds = [
-      ...new Set(
-        orders
-          .flatMap((o) => (o.items || [])
-            .map((it) => String(it.productId || ''))
-            .filter(Boolean))
-      ),
-    ];
-    const products = productIds.length > 0
-      ? await Product.find({ _id: { $in: productIds } }).populate('categoryId').select('_id name categoryId avgCost lastCost imei ram storage').lean()
-      : [];
-
-    const productCategoryMap = new Map();
-    const productCostMap = new Map();
-    products.forEach((p) => {
-      const catName = p.categoryId?.name || '';
-      const isMobile = /mobile|phone|tablet|smartphone/i.test(catName) || !!p.ram || !!p.storage || (p.imei && p.imei.length > 0);
-      const isPhoneSimCard = /sim|phone card|card/i.test(catName) || /sim|phone card/i.test(p.name);
-
-      let itemType = 'accessories';
-      if (isMobile) itemType = 'mobile';
-      else if (isPhoneSimCard) itemType = 'sim_card';
-
-      productCategoryMap.set(String(p._id), itemType);
-      productCostMap.set(String(p._id), Number(p.avgCost || p.lastCost || 0));
-    });
-
-    let mobileIncome = 0;
-    let accessoriesIncome = 0;
-    let wholesaleIncome = 0;
-    let advanceIncome = 0;
-    let simCardIncome = 0;
-    let phoneCardIncome = 0;
-
+    // Sales by payment method for the shift-summary popup (sales figures only, not cash reconciliation)
+    const by = { cash: 0, card: 0, bank: 0, koko: 0, payhere: 0, cheque: 0 };
     orders.forEach((o) => {
-      if (o.orderType === 'wholesale') {
-        wholesaleIncome += (o.totalAmount || 0);
-      }
-      if (o.paymentMethod === 'hire_purchase' || (o.payments || []).some(p => p.method === 'hire_purchase')) {
-        const hpDp = (o.payments || []).filter(p => p.method === 'hire_purchase').reduce((s, p) => s + (p.amount || 0), 0) || o.totalAmount;
-        advanceIncome += hpDp;
-      }
-
-      // Order discount (item + bill + coupon) is stored only on the order, so spread it
-      // pro-rata over the lines: the category tiles then sum to what was really charged.
-      const grossTotal = (o.items || []).reduce((s, it) => s + (it.price || 0) * (it.quantity || 0), 0);
-      const netFactor = grossTotal > 0 ? Math.max(0, grossTotal - Number(o.discountAmount || 0)) / grossTotal : 1;
-      (o.items || []).forEach((it) => {
-        const itemTotal = (it.price || 0) * (it.quantity || 0) * netFactor;
-        const itemType = productCategoryMap.get(String(it.productId || '')) || 'accessories';
-        if (itemType === 'mobile') mobileIncome += itemTotal;
-        else if (itemType === 'sim_card') simCardIncome += itemTotal;
-        else accessoriesIncome += itemTotal;
+      if (String(o.orderStatus || '').toLowerCase() === 'cancelled') return;
+      (o.payments || []).forEach((p) => {
+        const m = String(p.method || '').toLowerCase();
+        const key = m === 'bank_transfer' ? 'bank' : m;
+        if (key in by) by[key] += Number(p.amount || 0);
       });
     });
-
-    // Query Reloads in date range (from ReloadStock or Reloads)
-    const targetDateStr = req.query.date || new Date().toISOString().split('T')[0];
-    let reloadIncome = 0;
-    try {
-      const ReloadStock = require('../models/ReloadStock');
-      const stocks = await ReloadStock.find({
-        date: targetDateStr,
-        ...(filterStoreId ? { storeId: filterStoreId } : {})
-      }).lean();
-
-      if (stocks && stocks.length > 0) {
-        reloadIncome = stocks.reduce((sum, s) => sum + (s.sellOutValue || 0), 0);
-      } else {
-        const Reload = require('../models/Reload');
-        const reloads = await Reload.find({
-          createdAt: { $gte: startOfDay, $lte: endOfDay },
-          status: { $ne: 'Failed' },
-          paymentMethod: { $ne: 'Credit' }
-        }).lean();
-        reloadIncome = reloads.reduce((sum, r) => sum + (r.amount || 0), 0);
-      }
-    } catch { /* ignore if model not present */ }
-
-    // Count individual reload transactions for the day (for the "completed transactions" total)
-    // and sum still-pending credit reload entries (Credit Reloads ledger) for the Credit Sales (Due) tile
-    let reloadTxnCount = 0;
-    let creditReloadDue = 0;
-    try {
-      const Reload = require('../models/Reload');
-      const reloadTxnFilter = {
-        createdAt: { $gte: startOfDay, $lte: endOfDay },
-        status: { $ne: 'Failed' },
-        ...(filterStoreId ? { storeId: filterStoreId } : {})
-      };
-      reloadTxnCount = await Reload.countDocuments(reloadTxnFilter);
-
-      const creditReloads = await Reload.find({
-        date: targetDateStr,
-        isCredit: true,
-        creditSettled: false,
-        ...(filterStoreId ? { storeId: filterStoreId } : {})
-      }).lean();
-      creditReloadDue = creditReloads.reduce((sum, r) => sum + Number(r.amount || 0), 0);
-    } catch { /* ignore if model not present */ }
-
-    // Query Repair Jobs in date range
-    let repairIncomeNormal = 0;
-    let repairIncomeCompany = 0;
-    let serviceCost = 0;
-    try {
-      const RepairJob = require('../models/RepairJob');
-      const repairs = await RepairJob.find({
-        createdAt: { $gte: startOfDay, $lte: endOfDay },
-        status: { $nin: ['cancelled'] },
-      }).lean();
-      repairs.forEach((rp) => {
-        const price = Number(rp.cost || rp.estimatedCost || 0);
-        if (rp.repairType === 'company') repairIncomeCompany += price;
-        else repairIncomeNormal += price;
-        serviceCost += Number(rp.actualCost || 0);
-      });
-    } catch { /* ignore */ }
-
-    // Query Supplier Payments & Expenses in date range
-    let supplierCost = 0;
-    try {
-      const SupplierPayment = require('../models/SupplierPayment');
-      const supplierPayments = await SupplierPayment.find({
-        paymentDate: { $gte: startOfDay, $lte: endOfDay },
-      }).lean();
-      supplierCost = supplierPayments.reduce((sum, sp) => sum + (sp.amount || 0), 0);
-    } catch { /* ignore */ }
-
-    let expenseCost = 0;
-    let cashInOther = 0;
-    let cashInOtherCash = 0;
-    try {
-      const Expense = require('../models/Expense');
-      const storeQuery = filterStoreId ? { storeId: filterStoreId } : {};
-      const expenses = await Expense.find({
-        ...storeQuery,
-        status: { $ne: 'Cancelled' },
-        $or: [
-          { date: { $gte: startOfDay, $lte: endOfDay } },
-          { createdAt: { $gte: startOfDay, $lte: endOfDay } }
-        ]
-      }).lean();
-      // "Petty Cash Out" is Expense-type ledger entries only; Income-type entries
-      // (Counter Cash Ledger "Money IN") are cash coming in and must not be summed
-      // into the same bucket, or they'd wrongly reduce the drawer/expense total.
-      expenseCost = expenses
-        .filter((ex) => ex.type !== 'Income')
-        .reduce((sum, ex) => sum + (ex.amount || 0), 0);
-      const incomeEntries = expenses.filter((ex) => ex.type === 'Income');
-      // cashInOther (all tender types) feeds Total Day Revenue, which counts every
-      // sale regardless of how it was paid. cashInOtherCash is the physical-cash-only
-      // subset, used for the drawer reconciliation — a bank/card credit settlement
-      // never touches the till.
-      cashInOther = incomeEntries.reduce((sum, ex) => sum + (ex.amount || 0), 0);
-      cashInOtherCash = incomeEntries
-        .filter((ex) => !ex.paymentMethod || ex.paymentMethod === 'Cash')
-        .reduce((sum, ex) => sum + (ex.amount || 0), 0);
-    } catch { /* ignore */ }
-
-    // Query HP Installment payments in date range
-    let hpTotalIncome = 0;
-    let hpCashIncome = 0;
-    let hpBankIncome = 0;
-    let hpPaymentCount = 0;
-    try {
-      const HirePurchase = require('../models/HirePurchase');
-      const hpRecords = await HirePurchase.find({
-        ...(filterStoreId ? { storeId: filterStoreId } : {}),
-        'payments.date': { $gte: startOfDay, $lte: endOfDay }
-      }).lean();
-      hpRecords.forEach(rec => {
-        (rec.payments || []).forEach(p => {
-          const pDate = new Date(p.date);
-          if (pDate >= startOfDay && pDate <= endOfDay) {
-            const amt = Number(p.amount || 0);
-            hpTotalIncome += amt;
-            hpPaymentCount += 1;
-            const pMeth = (p.paymentMethod || '').toLowerCase();
-            if (pMeth === 'cash' || !pMeth) {
-              hpCashIncome += amt;
-            } else if (pMeth === 'bank' || pMeth === 'bank transfer' || pMeth === 'bank_transfer' || pMeth === 'card') {
-              hpBankIncome += amt;
-            }
-          }
-        });
-      });
-    } catch { /* ignore */ }
-
-    const orderRevenue = orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-    // advanceIncome is NOT added here. A hire-purchase order's `payments` array
-    // has two entries: the real down payment (tagged with its actual tender
-    // method, e.g. 'cash' — already counted via orderRevenue and surfaced in
-    // cashSales/cardSales/etc.) and a second entry tagged 'hire_purchase' for
-    // the remaining balance going onto the installment plan. advanceIncome sums
-    // that second entry, but it's already inside orderRevenue too (orderRevenue
-    // is every order's full totalAmount), so adding it again double-counted the
-    // installment balance into Total Day Revenue. advanceIncome is still
-    // returned below as its own informational field for the Admin Financials
-    // report — just not summed into totalIncome.
-    //
-    // Reconciling totalIncome (Total Day Revenue) against the summary tiles:
-    // orderRevenue gets sliced twice, on two independent axes — by payment
-    // method (cashSales/cardSales/bankSales/creditSales) and by product
-    // category (mobileIncome/accessoriesIncome). The category axis has no gap
-    // (every item lands in exactly one bucket), so mobileIncome +
-    // accessoriesIncome always equals orderRevenue. The payment-method axis
-    // does NOT — it has no bucket for the uncollected hire-purchase balance —
-    // so summing cashSales+cardSales+bankSales+creditSales will fall short of
-    // orderRevenue whenever there's a same-day HP sale. Never sum tiles across
-    // both axes together (that double-counts orderRevenue); the tile-based
-    // reconciliation is: totalIncome = (mobileIncome + accessoriesIncome) +
-    // reloadIncome + hpCashIncome + hpBankIncome + cashInOther (+ any repair
-    // income, which has no tile) - posCreditUncollectedAtSale.
-    //
-    // posCreditUncollectedAtSale: an ad-hoc POS credit sale (mobile/accessory
-    // given to a customer on credit — NOT hire-purchase, which has its own
-    // deliberate handling above) still lands in orderRevenue at its full
-    // totalAmount, same as any other order. But unlike a cash/card sale, no
-    // money actually changed hands for the un-tendered portion, and settling
-    // that credit later (settleCreditOrder) independently adds the collected
-    // amount into cashInOther on the settlement date. Left alone, that sale
-    // would be counted twice — once here by accrual, again on whatever day
-    // it's paid off — which is exactly what live testing against staging
-    // confirmed happens today. So the portion not actually tendered at sale
-    // time (derived from the order's frozen `payments` array, which
-    // settleCreditOrder never touches — never the live, settlement-mutated
-    // creditBalance/amountPaid) is subtracted back out here, deferring that
-    // revenue to the day it's actually collected. Reload credit sales need no
-    // equivalent term: they're already excluded from reloadIncome above via
-    // `paymentMethod: { $ne: 'Credit' }` and only recognized on settlement.
-    let posCreditUncollectedAtSale = 0;
-    orders.forEach((o) => {
-      const isAdHocCredit = o.isCredit === true && o.paymentMethod !== 'hire_purchase';
-      if (!isAdHocCredit) return;
-      const tenderedAtSale = (o.payments || []).reduce((s, p) => {
-        const m = (p.method || '').toLowerCase();
-        return (m === 'credit' || m === 'due') ? s : s + Number(p.amount || 0);
-      }, 0);
-      posCreditUncollectedAtSale += Math.max(0, Number(o.totalAmount || 0) - tenderedAtSale);
-    });
-    const totalIncome = orderRevenue + reloadIncome + repairIncomeNormal + repairIncomeCompany + hpTotalIncome + cashInOther - posCreditUncollectedAtSale;
-    const totalCost = serviceCost + supplierCost + expenseCost;
-    const balanceAmount = totalIncome - totalCost;
-
-    // Calculate detailed multi-channel payment method breakdown
-    const totalSales = orderRevenue;
-    const totalOrders = orders.length;
-    let cashSales = 0;
-    let cardSales = 0;
-    let bankSales = 0;
-    let kokoSales = 0;
-    let payhereSales = 0;
-    let chequeSales = 0;
-    let hpDownPaymentSales = 0;
-
-    orders.forEach((o) => {
-      if (o.payments && o.payments.length > 0) {
-        o.payments.forEach((p) => {
-          const m = (p.method || '').toLowerCase();
-          const amt = Number(p.amount || 0);
-          if (m === 'cash') cashSales += amt;
-          else if (m === 'card') cardSales += amt;
-          else if (m === 'bank_transfer' || m === 'bank') bankSales += amt;
-          else if (m === 'koko') kokoSales += amt;
-          else if (m === 'payhere') payhereSales += amt;
-          else if (m === 'cheque') chequeSales += amt;
-          else if (m === 'credit' || m === 'due') { /* tracked separately via creditBalance below */ }
-          else if (m === 'hire_purchase') hpDownPaymentSales += amt;
-          else cashSales += amt;
-        });
-      } else {
-        const m = (o.paymentMethod || '').toLowerCase();
-        const amt = Number(o.totalAmount || 0);
-        if (m === 'cash') cashSales += amt;
-        else if (m === 'card') cardSales += amt;
-        else if (m === 'bank_transfer' || m === 'bank') bankSales += amt;
-        else if (m === 'koko') kokoSales += amt;
-        else if (m === 'payhere') payhereSales += amt;
-        else if (m === 'cheque') chequeSales += amt;
-        else if (m === 'credit' || o.isCredit) { /* tracked separately via creditBalance below */ }
-        else if (m === 'hire_purchase') hpDownPaymentSales += amt;
-        else cashSales += amt;
-      }
-    });
-
-    // Credit Sales (Due): still-pending amounts, combined from POS order credit balances
-    // and unsettled Credit Reloads ledger entries for this date (not the original amount
-    // recorded at sale time, since partial settlements since then should reduce it).
-    let posCreditDue = 0;
-    orders.forEach((o) => {
-      const isCreditOrder = o.isCredit === true || (o.paymentMethod || '').toLowerCase() === 'credit' || Number(o.creditBalance || 0) > 0;
-      if (!isCreditOrder) return;
-      const bal = o.creditBalance !== undefined && o.creditBalance !== null
-        ? Number(o.creditBalance)
-        : Math.max(0, Number(o.totalAmount || 0) - Number(o.amountPaid || 0));
-      posCreditDue += Math.max(0, bal);
-    });
-    const creditSales = posCreditDue + creditReloadDue;
-
-    const totalBankOnline = bankSales + payhereSales + kokoSales + hpBankIncome;
-
-    const enrichedOrders = orders.map((order) => {
-      const itemDetails = (order.items || []).map((it) => {
-        const qty = Number(it.quantity || 0);
-        const unitPrice = Number(it.price || 0);
-        const lineTotal = qty * unitPrice;
-        const unitCost = it.unitCostAtSale !== undefined && it.unitCostAtSale !== null
-          ? Number(it.unitCostAtSale || 0)
-          : (productCostMap.get(String(it.productId || '')) || 0);
-        const lineProfit = lineTotal - (unitCost * qty);
-        return {
-          name: it.name || 'Item',
-          quantity: qty,
-          unitPrice: Number(unitPrice.toFixed(2)),
-          lineTotal: Number(lineTotal.toFixed(2)),
-          itemDiscount: Number(Number(it.discountAmount || 0).toFixed(2)),
-          estimatedUnitCost: Number(unitCost.toFixed(2)),
-          estimatedProfit: Number(lineProfit.toFixed(2)),
-        };
-      });
-      const estimatedProfit = itemDetails.reduce((sum, it) => sum + Number(it.estimatedProfit || 0), 0);
-      const grossSubtotal = itemDetails.reduce((sum, it) => sum + it.lineTotal, 0);
-      return {
-        ...order,
-        itemDetails,
-        grossSubtotal: Number(grossSubtotal.toFixed(2)),
-        discountTotal: Number(Number(order.discountAmount || 0).toFixed(2)),
-        estimatedProfit: Number(estimatedProfit.toFixed(2)),
-      };
-    });
-
-    const profitOfDay = enrichedOrders.reduce((sum, o) => sum + Number(o.estimatedProfit || 0), 0);
-
-    let closedSession = null;
-    try {
-      const sessionQuery = { startedAt: { $gte: startOfDay, $lte: endOfDay } };
-      if (filterStoreId) sessionQuery.storeId = filterStoreId;
-      closedSession = await PosSession.findOne(sessionQuery).sort({ endedAt: -1, startedAt: -1 }).lean();
-    } catch { /* ignore */ }
-
-    // Self-check: category tiles must equal what orders charged excluding tax, fee and exchange credit.
-    const categoryTotal = mobileIncome + accessoriesIncome + simCardIncome;
-    const orderNetTotal = orders.reduce((s, o) => s + Number(o.totalAmount || 0) - Number(o.tax || 0) - Number(o.paymentFee || 0) + Number(o.exchangeCredit || 0), 0);
-    const categoryMismatch = Number((categoryTotal - orderNetTotal).toFixed(2));
-
-    const completedTransactionsCount = totalOrders + reloadTxnCount + hpPaymentCount;
-
+    const live = orders.filter((o) => String(o.orderStatus || '').toLowerCase() !== 'cancelled');
     res.json({
-      session: closedSession || null,
-      orders: enrichedOrders,
-      financials: {
-        date: req.query.date || new Date().toISOString().split('T')[0],
-        mobileIncome: Number(mobileIncome.toFixed(2)),
-        accessoriesIncome: Number(accessoriesIncome.toFixed(2)),
-        wholesaleIncome: Number(wholesaleIncome.toFixed(2)),
-        advanceIncome: Number(advanceIncome.toFixed(2)),
-        repairIncomeNormal: Number(repairIncomeNormal.toFixed(2)),
-        repairIncomeCompany: Number(repairIncomeCompany.toFixed(2)),
-        phoneCardIncome: Number(phoneCardIncome.toFixed(2)),
-        simCardIncome: Number(simCardIncome.toFixed(2)),
-        reloadIncome: Number(reloadIncome.toFixed(2)),
-        hpIncome: Number(hpTotalIncome.toFixed(2)),
-        hpCashIncome: Number(hpCashIncome.toFixed(2)),
-        hpBankIncome: Number(hpBankIncome.toFixed(2)),
-        serviceCost: Number(serviceCost.toFixed(2)),
-        supplierCost: Number((supplierCost + expenseCost).toFixed(2)),
-        expenseCost: Number(expenseCost.toFixed(2)),
-        cashInOther: Number(cashInOther.toFixed(2)),
-        posCreditUncollectedAtSale: Number(posCreditUncollectedAtSale.toFixed(2)),
-        totalIncome: Number(totalIncome.toFixed(2)),
-        totalCost: Number(totalCost.toFixed(2)),
-        balanceAmount: Number(balanceAmount.toFixed(2)),
-      },
+      orders,
       summary: {
-        totalSales: parseFloat(totalSales.toFixed(2)),
-        totalOrders,
-        reloadTxnCount,
-        hpPaymentCount,
-        completedTransactionsCount,
-        cashSales: parseFloat(cashSales.toFixed(2)),
-        cardSales: parseFloat(cardSales.toFixed(2)),
-        bankSales: parseFloat(bankSales.toFixed(2)),
-        payhereSales: parseFloat(payhereSales.toFixed(2)),
-        kokoSales: parseFloat(kokoSales.toFixed(2)),
-        chequeSales: parseFloat(chequeSales.toFixed(2)),
-        creditSales: parseFloat(creditSales.toFixed(2)),
-        hpDownPaymentSales: parseFloat(hpDownPaymentSales.toFixed(2)),
-        totalBankOnline: parseFloat(totalBankOnline.toFixed(2)),
-        hpIncome: parseFloat(hpTotalIncome.toFixed(2)),
-        hpCashIncome: parseFloat(hpCashIncome.toFixed(2)),
-        hpBankIncome: parseFloat(hpBankIncome.toFixed(2)),
-        reloadIncome: parseFloat(reloadIncome.toFixed(2)),
-        expenseCost: parseFloat(expenseCost.toFixed(2)),
-        cashInOther: parseFloat(cashInOther.toFixed(2)),
-        cashInOtherCash: parseFloat(cashInOtherCash.toFixed(2)),
-        categoryMismatch,
-        openingCash: closedSession ? Number(closedSession.openingCashAmount || 0) : null,
-        totalItemsSold: orders.reduce((sum, o) => sum + (o.items || []).reduce((line, item) => line + Number(item.quantity || 0), 0), 0),
-        systemRevenue: parseFloat(totalIncome.toFixed(2)),
-        profitOfDay: parseFloat(profitOfDay.toFixed(2)),
+        totalSales: Number(live.reduce((s, o) => s + Number(o.totalAmount || 0), 0).toFixed(2)),
+        totalOrders: live.length,
+        cashSales: by.cash, cardSales: by.card, bankSales: by.bank, kokoSales: by.koko, payhereSales: by.payhere, chequeSales: by.cheque,
       },
     });
   } catch (error) {
@@ -1922,7 +1204,7 @@ const getPosOrderByInvoice = async (req, res, next) => {
             ? it.imei.some(im => String(im).toLowerCase().includes(trimmed.toLowerCase()))
             : String(it.imei || '').toLowerCase().includes(trimmed.toLowerCase())
         );
-        if (matchedItem) matchedProductId = matchedItem.productId;
+        if (matchedItem) matchedProuctId = matchedItem.productId;
       }
     }
 
@@ -1958,7 +1240,7 @@ const getPosOrderByInvoice = async (req, res, next) => {
         }).select('_id barcode sku name').lean();
 
         if (product) {
-          order = await Order.findOne({ 'items.productId': product._id })
+          order = aait Order.findOne({ 'items.productId': product._id })
             .populate('storeId', 'name address phone email logo')
             .populate('cashierId', 'name')
             .sort({ createdAt: -1 })
@@ -1996,7 +1278,7 @@ const getPosOrderByInvoice = async (req, res, next) => {
 // @desc Send receipt via SMS or Email manually
 // @route POST /api/pos/orders/:id/send-receipt
 // @access Private/Cashier/Manager/Admin
-const sendReceipt = async (req, res, next) => {
+const sendReeipt = async (req, res, next) => {
   try {
     const { type, recipient } = req.body;
     const order = await Order.findById(req.params.id)
@@ -2023,7 +1305,7 @@ const sendReceipt = async (req, res, next) => {
         .map((item) => `IMEI (${item.name}): ${item.imei.join(', ')}`)
         .join('\n');
       const baseUrl = (process.env.FRONTEND_URL || 'https://max-mobile.vercel.app').replace(/\/$/, '');
-      const warrantyImei = order.items?.[0]?.imei?.[0] || invoiceNo;
+      cost warrantyImei = order.items?.[0]?.imei?.[0] || invoiceNo;
       const message = await buildPosReceiptMessage(order.totalAmount, {
         customerName: order.customerName || 'Valued Customer',
         invoiceNo,
@@ -2052,7 +1334,7 @@ const sendReceipt = async (req, res, next) => {
       res.json({ success: true, message: 'Email receipt sent' });
     } else {
       res.status(400);
-      return next(new Error('Invalid type. Must be sms or email'));
+      return next(new Error('Invlid type. Must be sms or email'));
     }
   } catch (error) { next(error); }
 };
@@ -2073,15 +1355,12 @@ module.exports = {
   getSoldImeis,
   getPosProducts,
   getProductByBarcode,
-  posCheckout,
+  posCheckut,
   getPosOrders,
   getPosOrderById,
   getPosOrderByInvoice,
   getActiveSession,
-  listSessions,
-  saveDraftCount,
   startSession,
-  endSession,
   getCashierSalesReport,
   getCreditOrders,
   getCustomerCreditSummary,
